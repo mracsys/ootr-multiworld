@@ -249,7 +249,7 @@ async fn n64_recv() -> Result<(n64flashcart::Header, Vec<u8>), DeviceError> {
 
 async fn n64_send(datatype: USBDataType, msg: Vec<u8>) -> Result<(), DeviceError> {
     dbg_println!("> SEND > Datatype: {datatype:?}, Length: {}, data: {msg:?}", msg.len());
-    let header = n64flashcart::Header { datatype: datatype, length: msg.len() };
+    let header = n64flashcart::Header { datatype, length: msg.len() };
     let status = spawn_blocking(|| n64flashcart::write(header, msg)).await.expect("flashcart send panic");
     match status {
         DeviceError::OK => Ok(()),
@@ -318,9 +318,7 @@ async fn send_item(item: u16) -> (USBDataType, Vec<u8>) {
 
 async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: &mut InGameStruct) -> Result<(Option<InGameState>, Option<Vec<Message>>), DeviceError> {
     match header.datatype {
-        USBDataType::HANDSHAKE | USBDataType::RESET => {
-            Ok((Some(InGameState::NotKnown), None))
-        },
+        USBDataType::HANDSHAKE | USBDataType::RESET => Ok((Some(InGameState::NotKnown), None)),
 
         // Summercart menu responses are UNFloader-compatible.
         // Everdrive gets filtered out by n64flashcart.
@@ -335,7 +333,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
             } else {
                 Err(DeviceError::SC64_FIRMWAREUNSUPPORTED)
             }
-        },
+        }
 
         USBDataType::SAVE_FILENAME => {
             if data.len() >= 8 {
@@ -349,7 +347,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 send_err().await?;
                 Ok((None, None))
             }
-        },
+        }
 
         USBDataType::INGAME_STATE => {
             if let Ok(savedata) = <[u8; 5200]>::try_from(data) {
@@ -378,7 +376,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 send_err().await?;
                 Ok((Some(InGameState::NotKnown), None))
             }
-        },
+        }
 
         USBDataType::SEND_ITEM => {
             if data.len() >= 11 {
@@ -401,7 +399,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 send_err().await?;
                 Ok((None, None))
             }
-        },
+        }
 
         USBDataType::ACK_MESSAGE => {
             let InGameStruct {
@@ -417,7 +415,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 *pending_message = None;
                 Ok((None, None))
             }
-        },
+        }
 
         USBDataType::ITEM_GIVEN => {
             let InGameStruct {
@@ -450,7 +448,7 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 struc.pending_message = None;
                 Ok((None, None))
             }
-        },
+        }
 
         USBDataType::DUNGEON_REWARDS => {
             if let Ok(rewarddata) = <[u8; 18]>::try_from(data) {
@@ -492,17 +490,17 @@ async fn process_n64_packet(header: n64flashcart::Header, data: Vec<u8>, struc: 
                 send_err().await?;
                 Ok((None, None))
             }
-        },
+        }
 
         USBDataType::SEND_HINT => {
             send_ack().await?;
             Ok((None, None))
-        },
+        }
 
         USBDataType::SEND_ENTRANCE => {
             send_ack().await?;
             Ok((None, None))
-        },
+        }
 
         USBDataType::HEARTBEAT => Ok((None, None)),
 
@@ -538,7 +536,7 @@ async fn process_handshake(header: n64flashcart::Header, data: Vec<u8>) -> Resul
         return Err(ConnectError::UnknownReplyHeader(header.datatype))
     }
     let data_size = data.len();
-    match TryInto::<[u8 ; 16]>::try_into(data) {
+    match <[u8; 16]>::try_from(data) {
         Ok(value) => match value {
             [b'O', b'o', b'T', b'R', PROTOCOL_VERSION, major, minor, patch, branch, supplementary, player_id, hash1, hash2, hash3, hash4, hash5] => {
                 dbg_println!("Handshake reply received. Repeating protocol version to finalize handshake");
@@ -558,7 +556,7 @@ async fn process_handshake(header: n64flashcart::Header, data: Vec<u8>) -> Resul
                         ];
 
                         Ok(HandshakeResponse { version, player_id, file_hash })
-                    },
+                    }
                     Err(_) => {
                         dbg_println!("Failed to send protocol version, restarting handshake");
                         Err(ConnectError::FailedReply)
@@ -585,31 +583,29 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
     let mut messages = Vec::new();
     let next_state = match comm_state {
         CommState::Disconnect => Some(CommState::Disconnect),
-        CommState::WaitForGame => {
-            match timeout(Duration::from_secs(10), n64_recv()).await {
-                Ok(read_result) => match read_result {
-                    Ok((header, _data)) => match header.datatype {
-                        USBDataType::HANDSHAKE | USBDataType::RESET => Some(CommState::SendHandshake),
-                        _ => {
-                            send_reset().await?;
-                            None
-                        }
-                    },
-                    Err(e) => {
-                        dbg_println!("Read error while waiting for handshake, {}", e.value());
-                        Some(CommState::Disconnect)
+        CommState::WaitForGame => match timeout(Duration::from_secs(10), n64_recv()).await {
+            Ok(read_result) => match read_result {
+                Ok((header, _data)) => match header.datatype {
+                    USBDataType::HANDSHAKE | USBDataType::RESET => Some(CommState::SendHandshake),
+                    _ => {
+                        send_reset().await?;
+                        None
                     }
                 },
-                Err(_) => {
-                    dbg_println!("No message from N64 in 10 seconds");
-                    Some(CommState::WaitForGame)
+                Err(e) => {
+                    dbg_println!("Read error while waiting for handshake, {}", e.value());
+                    Some(CommState::Disconnect)
                 }
+            },
+            Err(_) => {
+                dbg_println!("No message from N64 in 10 seconds");
+                Some(CommState::WaitForGame)
             }
         },
         CommState::SendHandshake => {
             send_handshake().await?;
             Some(CommState::Handshake)
-        },
+        }
         CommState::Handshake => match timeout(Duration::from_secs(10), n64_recv()).await {
             Ok(read_result) => match read_result {
                 Ok((header, data)) => {
@@ -672,7 +668,7 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
             if let Some(message_timeout) = struc.pending_message {
                 if message_timeout.elapsed().as_secs_f32() > 7.0 {
                     dbg_println!("N64 did not acknowledge message, resetting");
-                    return Ok((Some(CommState::Disconnect), messages));
+                    return Ok((Some(CommState::Disconnect), messages))
                 }
             }
 
@@ -717,7 +713,7 @@ async fn read(comm_state: &CommState, cache: &FlashcartCache) -> Result<(Option<
                                     None
                                 }
                             }
-                        },
+                        }
                         Err(e) => {
                             dbg_println!("Error receiving from N64, {e:?}");
                             let errors = vec![ConnectError::DeviceError(e)];
@@ -911,7 +907,7 @@ impl Recipe for Subscription {
                                             None => None,
                                         },
                                     }
-                                },
+                                }
                                 Err(e) => {
                                     messages.push(Message::FlashcartCommError(Arc::new(vec![ConnectError::DeviceError(e)])));
                                     Some(FlashcartState::Connected {
